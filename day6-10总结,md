@@ -1,0 +1,339 @@
+# Python + pandas 风控数据分析复习整合（Day 6—Day 10）
+
+> 整理逻辑：从“数据清洗 → 数据加工 → 特征工程 → 评分卡建模”的业务递进顺序，分为五大模块。每个模块标注对应天数、核心知识点、代码示例和业务含义。
+
+
+## 模块一：数据清洗（Day 6）
+
+### 1.1 缺失值处理
+
+| 操作 | 代码 | 业务含义 |
+|---|---|---|
+| 检测缺失 | `df.isnull().sum()` | 看每列缺了几个值，决定删还是填 |
+| 删除缺失 | `df.dropna(subset=["月收入"])` | 只删除指定列缺失的行；风控中收入缺失往往直接拒绝授信 |
+| 填充缺失 | `df["年龄"].fillna(avg_age)` | 用均值/中位数/固定值填充；适合缺失比例小的列 |
+
+**关键点**：
+- `dropna()` 会删掉整行，如果关键列缺失比例高，会损失大量样本。
+- `fillna()` 填充的值要符合业务逻辑，比如年龄填充均值可以，但收入填充 0 就不合理。
+- 更专业的做法是把缺失值单独归为一箱，算一个 WOE 值。
+
+### 1.2 重复值处理
+
+| 操作 | 代码 | 业务含义 |
+|---|---|---|
+| 检测重复 | `df.duplicated(subset=["客户ID"]).sum()` | 统计有多少条重复记录 |
+| 删除重复 | `df.drop_duplicates(subset=["客户ID"], keep="first")` | `keep="first"` 保留第一条，`keep="last"` 保留最后一条 |
+
+**关键点**：
+- 重复数据通常来自系统对接或人工录入错误。
+- 去重时要指定主键（如客户ID），不能盲目删除所有列相同的行。
+
+### 1.3 分组聚合（groupby）
+
+```python
+# 按年龄段分组，计算平均月收入和违约人数
+summary = df.groupby("年龄段").agg({
+    "月收入": "mean",
+    "是否违约": "sum"  # True=1, False=0，求和就是违约人数
+})
+```
+
+| 操作 | 代码 | 业务含义 |
+|---|---|---|
+| 单列聚合 | `df.groupby("年龄段")["月收入"].mean()` | 各年龄段的平均收入 |
+| 多列聚合 | `df.groupby("年龄段").agg({"月收入": "mean", "是否违约": "sum"})` | 各年龄段的平均收入和违约人数 |
+| 多函数聚合 | `df.groupby("年龄段")["月收入"].agg(["mean", "max", "count"])` | 一次算出均值、最大值、人数 |
+
+**关键点**：
+- `groupby` 是风控分群画像的核心工具，比如“青年/中年/老年的违约率差异”。
+- `observed=True` 用于分箱后的分类变量，避免出现空组。
+
+
+## 模块二：数据加工与多表操作（Day 7）
+
+### 2.1 apply / map / lambda
+
+| 方法 | 用途 | 代码示例 |
+|---|---|---|
+| `apply` | 把自定义函数应用到整列或整行 | `df["月收入"].apply(income_level)` |
+| `apply(axis=1)` | 按行传入函数，可同时访问多列 | `df.apply(lambda row: row["月收入"] * 12, axis=1)` |
+| `map` | 映射关系（标签替换） | `df["是否违约"].map({True: "已违约", False: "未违约"})` |
+| `lambda` | 匿名函数，配合 apply/map 写一行函数 | `df["年龄"].apply(lambda x: "成年" if x >= 18 else "未成年")` |
+
+**关键点**：
+- `apply(axis=1)` 速度较慢，只适合行数不多的场景。
+- 生产环境中优先用向量化操作（如 `np.where`）替代 `apply(axis=1)`。
+
+### 2.2 merge（多表合并）
+
+| 合并方式 | 代码 | 业务含义 |
+|---|---|---|
+| inner join | `pd.merge(a, b, on="客户ID", how="inner")` | 只保留两边都有的记录 |
+| left join | `pd.merge(a, b, on="客户ID", how="left")` | 保留左表所有记录，右表没有的填 NaN |
+| right join | `pd.merge(a, b, on="客户ID", how="right")` | 保留右表所有记录 |
+| outer join | `pd.merge(a, b, on="客户ID", how="outer")` | 两边都保留 |
+
+**关键点**：
+- `merge` 类似 SQL 的 JOIN，是风控中整合客户信息表、贷款记录表、还款记录表的核心操作。
+- 如果一个客户在客户表有记录但贷款表没有，用 `left join` 会保留该客户，贷款信息填 NaN。
+
+### 2.3 crosstab（交叉表）
+
+| 操作 | 代码 | 业务含义 |
+|---|---|---|
+| 人数交叉表 | `pd.crosstab(df["年龄段"], df["是否违约"])` | 各年龄段的违约人数分布 |
+| 行百分比 | `pd.crosstab(df["年龄段"], df["是否违约"], normalize="index")` | 各年龄段的违约率 |
+| 多维交叉 | `pd.crosstab([df["年龄段"], df["收入等级"]], df["是否违约"])` | 年龄段+收入等级的组合违约情况 |
+| 带聚合 | `pd.crosstab(..., values=..., aggfunc="mean")` | 计算某列的平均值 |
+
+**关键点**：
+- 交叉表是风控分群画像的最快方式，能一眼看出哪个群体违约率最高。
+
+
+## 模块三：数据分箱与透视表（Day 8）
+
+### 3.1 分箱（Binning）
+
+| 方法 | 代码 | 业务含义 |
+|---|---|---|
+| 自定义分箱 | `pd.cut(df["年龄"], bins=[18, 30, 45, 60], labels=["青年", "中年", "老年"])` | 按业务经验切分区间 |
+| 等频分箱 | `pd.qcut(df["月收入"], q=4, labels=["低", "中低", "中高", "高"])` | 每组人数大致相同 |
+
+**关键点**：
+- 评分卡通常用 `qcut` 等频分箱，保证每箱样本量均衡，WOE 计算更稳定。
+- `right=False` 表示左闭右开区间，如 `[18, 30)`。
+
+### 3.2 透视表（pivot_table）
+
+```python
+# 年龄段 + 收入分组 的违约率透视表
+pivot = pd.pivot_table(df, values="是否违约",
+                       index="年龄段",
+                       columns="收入分组",
+                       aggfunc="mean")
+```
+
+| 参数 | 含义 |
+|---|---|
+| `values` | 要聚合的列 |
+| `index` | 行维度 |
+| `columns` | 列维度 |
+| `aggfunc` | 聚合函数（mean/sum/count） |
+
+**关键点**：
+- 透视表适合做多维分析，比如“不同年龄段、不同收入分组的违约率差异”。
+- 终端显示可能错位，建议导出 CSV 用 Excel 看，或用 Jupyter Notebook 查看。
+
+### 3.3 数据可视化入门（matplotlib）
+
+| 图表 | 代码 | 业务用途 |
+|---|---|---|
+| 柱状图 | `series.plot(kind="bar")` | 各年龄段违约率对比 |
+| 直方图 | `series.plot(kind="hist", bins=10)` | 月收入分布 |
+| 保存图片 | `plt.savefig("xxx.png")` | 保存图表到本地 |
+| 显示图片 | `plt.show()` | 弹窗显示（可注释掉） |
+
+**关键点**：
+- 画图前必须设置中文字体：`plt.rcParams['font.sans-serif'] = ['SimHei']`。
+- 在 VS Code 运行 `.py` 文件时，`plt.show()` 会弹窗，需要手动关闭才能继续。
+
+
+## 模块四：WOE 与 IV（Day 9）
+
+### 4.1 核心公式
+
+\[
+WOE_i = \ln\left(\frac{Bad_i / Bad_{total}}{Good_i / Good_{total}}\right)
+\]
+
+\[
+IV = \sum_{i=1}^{n} \left( \frac{Bad_i}{Bad_{total}} - \frac{Good_i}{Good_{total}} \right) \times WOE_i
+\]
+
+| 术语 | 含义 |
+|---|---|
+| Bad | 坏样本 = 违约客户（`是否违约 = True`） |
+| Good | 好样本 = 未违约客户（`是否违约 = False`） |
+| WOE | 证据权重，衡量该箱的风险高低 |
+| IV | 信息值，衡量整个特征的预测能力 |
+
+### 4.2 WOE 的业务含义
+
+| WOE 值 | 含义 |
+|---|---|
+| WOE > 0 | 该箱坏客户占比大于好客户，风险高 |
+| WOE < 0 | 该箱好客户占比大于坏客户，风险低 |
+| WOE = 0 | 该箱好坏比例与整体一致，无区分度 |
+
+### 4.3 IV 的经验判断标准
+
+| IV 范围 | 预测力 | 处理建议 |
+|---|---|---|
+| IV < 0.02 | 极弱 | 剔除 |
+| 0.02 ≤ IV < 0.1 | 弱 | 可选 |
+| 0.1 ≤ IV < 0.3 | 中等 | 保留 |
+| 0.3 ≤ IV < 0.5 | 强 | 核心特征 |
+| IV ≥ 0.5 | 极强 | 警惕过拟合 |
+
+### 4.4 核心代码结构
+
+```python
+def calculate_woe_iv(df, feature, target):
+    # 1. 按特征分组，统计好坏样本数
+    grouped = df.groupby(feature, observed=True)[target].agg(['count', 'sum'])
+    grouped.columns = ['总样本数', '坏样本数']
+    grouped['好样本数'] = grouped['总样本数'] - grouped['坏样本数']
+    
+    # 2. 计算全体好坏样本总数
+    total_bad = grouped['坏样本数'].sum()
+    total_good = grouped['好样本数'].sum()
+    
+    # 3. 计算每箱好坏占比
+    grouped['坏样本占比'] = grouped['坏样本数'] / total_bad
+    grouped['好样本占比'] = grouped['好样本数'] / total_good
+    
+    # 4. 计算WOE
+    grouped['WOE'] = np.log((grouped['坏样本占比'] + 1e-10) / (grouped['好样本占比'] + 1e-10))
+    
+    # 5. 计算IV
+    grouped['IV贡献'] = (grouped['坏样本占比'] - grouped['好样本占比']) * grouped['WOE']
+    iv = grouped['IV贡献'].sum()
+    
+    return grouped, iv
+```
+
+**关键点**：
+- `1e-10` 防止分母为 0 报错。
+- WOE 转换后，原始分箱列会被替换成数值，供逻辑回归使用。
+- IV 用于特征筛选，通常保留 IV > 0.1 的特征。
+
+
+## 模块五：逻辑回归评分卡（Day 10）
+
+### 5.1 评分卡建模流程
+
+```
+原始数据 → 分箱 → WOE转换 → 逻辑回归 → 概率输出 → 评分刻度转换 → 信用分
+```
+
+### 5.2 模型训练与评估
+
+```python
+# 1. 准备特征矩阵和目标变量
+X = df[['年龄段_WOE', '收入分组_WOE', '负债分组_WOE']]
+y = df['是否违约'].astype(int)
+
+# 2. 划分训练集和测试集
+X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.3, random_state=42)
+
+# 3. 训练逻辑回归
+model = LogisticRegression()
+model.fit(X_train, y_train)
+
+# 4. 预测概率
+y_pred_proba = model.predict_proba(X_test)[:, 1]
+
+# 5. 计算AUC
+auc = roc_auc_score(y_test, y_pred_proba)
+
+# 6. 计算KS
+fpr, tpr, thresholds = roc_curve(y_test, y_pred_proba)
+ks = max(tpr - fpr)
+```
+
+| 指标 | 含义 | 经验标准 |
+|---|---|---|
+| AUC | 模型区分好坏客户的能力 | 0.7 以上可接受，0.8 以上优秀 |
+| KS | 风控最常用指标，TPR 与 FPR 差值的最大值 | 0.3 以上可接受，0.4 以上优秀 |
+
+### 5.3 评分刻度转换
+
+```python
+# 设定刻度参数
+base_score = 600   # 基准分
+base_odds = 30     # 基准odds（好:坏 = 30:1）
+PDO = 40           # 每40分，odds翻倍
+
+# 计算A和B
+B = PDO / np.log(2)
+A = base_score + B * np.log(base_odds)
+
+# 对客户打分
+z = model.decision_function(X_test)  # 线性输出 z = ln(odds)
+scores = A - B * z                   # 信用分
+```
+
+| 参数 | 含义 | 典型值 |
+|---|---|---|
+| base_score | 基准分 | 600 |
+| base_odds | 基准 odds | 30 |
+| PDO | 每增加多少分，odds 翻倍 | 40 |
+| A | 刻度参数 | 由公式计算 |
+| B | 刻度参数 | 由公式计算 |
+
+**关键点**：
+- `model.decision_function(X)` 返回的是 `z = intercept + coef * X`，即 `ln(odds)`。
+- 分数越高，违约风险越低。
+- 评分卡最终输出是一张表：每个特征每个箱对应的分数。
+
+
+## 五大模块的逻辑关系图
+
+```
+Day 6：数据清洗（缺失值、重复值、groupby）
+    ↓ 把脏数据变成干净数据
+Day 7：数据加工（apply、merge、crosstab）
+    ↓ 把多张表整合成一张宽表
+Day 8：数据分箱与透视（cut、qcut、pivot_table）
+    ↓ 把连续变量变成分类变量
+Day 9：WOE与IV（特征工程）
+    ↓ 把分类变量变成数值，筛选特征
+Day 10：逻辑回归评分卡（建模与刻度转换）
+    ↓ 输出信用分和评分卡表
+```
+
+**递进逻辑**：
+- Day 6 解决“数据能不能用”
+- Day 7 解决“数据怎么整合”
+- Day 8 解决“连续变量怎么处理”
+- Day 9 解决“特征怎么筛选和转换”
+- Day 10 解决“怎么建模和输出分数”
+
+
+## 按天对照表（快速定位）
+
+| 天数 | 主题 | 核心产出 | 关键函数 |
+|---|---|---|---|
+| Day 6 | 数据清洗 | 缺失值、重复值、分组聚合 | `isnull`、`dropna`、`fillna`、`drop_duplicates`、`groupby` |
+| Day 7 | 数据加工 | apply/map/lambda、merge、crosstab | `apply`、`map`、`merge`、`crosstab` |
+| Day 8 | 分箱与透视 | cut/qcut、pivot_table、可视化 | `cut`、`qcut`、`pivot_table`、`plot` |
+| Day 9 | WOE与IV | 特征工程核心 | `calculate_woe_iv`、`apply_woe` |
+| Day 10 | 评分卡建模 | 逻辑回归、AUC/KS、刻度转换 | `LogisticRegression`、`roc_auc_score`、`roc_curve` |
+
+
+## 风控场景贯穿线索
+
+| 场景 | 用到的知识 | 出现天数 |
+|---|---|---|
+| 处理缺失的收入数据 | dropna / fillna | Day 6 |
+| 合并客户表和贷款表 | merge | Day 7 |
+| 看不同年龄段的违约率 | crosstab / groupby | Day 6、Day 7 |
+| 把年龄分成青年/中年/老年 | pd.cut | Day 8 |
+| 把收入等频分成4组 | pd.qcut | Day 8 |
+| 计算每个分箱的WOE和IV | calculate_woe_iv | Day 9 |
+| 筛选IV>0.1的特征 | IV比较 | Day 9 |
+| 用WOE特征训练逻辑回归 | LogisticRegression | Day 10 |
+| 评估模型区分度 | AUC / KS | Day 10 |
+| 把概率转成信用分 | 刻度转换 | Day 10 |
+
+
+## 建议的复习顺序
+
+1. **先看逻辑关系图**，理解五大模块的递进关系。
+2. **按模块顺序复习**，每个模块对照代码文件跑一遍。
+3. **重点看“关键点”**，这些是业务含义和易错点。
+4. **用风控场景贯穿线索**，把知识点串成一个完整的评分卡项目故事。
+5. **面试前重点背**：WOE/IV公式、IV判断标准、AUC/KS含义、评分刻度转换公式。
+
+**一句话总结**：Day 6—8 是数据准备，Day 9 是特征工程，Day 10 是建模与输出。五天的内容合起来，就是一个完整的“从原始数据到信用评分卡”的流程。掌握这条链路，你就具备了风控数据分析的核心能力。
